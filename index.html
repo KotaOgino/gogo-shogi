@@ -193,10 +193,11 @@ details summary{cursor:pointer;font-weight:bold;font-size:15px}
     <div class="card">
       <h2>対局設定</h2>
       <div class="row"><label>▲先手</label>
-        <select id="selS"><option value="human">人間</option><option value="ai">AI</option></select>
+        <select id="selS"><option value="human">人間</option><option value="ai">AI</option><option value="manual">相手（手入力）</option></select>
         <label>△後手</label>
-        <select id="selG"><option value="human">人間</option><option value="ai" selected>AI</option></select>
+        <select id="selG"><option value="human">人間</option><option value="ai" selected>AI</option><option value="manual">相手（手入力）</option></select>
       </div>
+      <div class="muted" id="manualNote" style="display:none">「相手（手入力）」側の手も自分で盤を操作して入力します。対面や他のアプリでの対局を記録・分析したいときに使えます。</div>
       <div class="row"><label>AIの強さ</label>
         <select id="level"></select>
       </div>
@@ -1033,7 +1034,10 @@ function schedule(){
 }
 
 /* ---------- 対局操作 ---------- */
-function canHumanAct(){return !game.over&&players[E.getSide()]==='human'&&!promoCands;}
+// 'manual'（相手の手を自分で入力）は、操作上は人間と同じ扱い
+function canHumanAct(){return !game.over&&players[E.getSide()]!=='ai'&&!promoCands;}
+const PL_OK=p=>p==='human'||p==='ai'||p==='manual';
+const PL_NAME={human:'人間',ai:'AI',manual:'相手（手入力）'};
 function playMove(m){
   cancelThink();
   const k=E.moveToKif(m,E.lastTo());
@@ -1066,7 +1070,7 @@ function newGame(){
   selected=-1;hint=null;aiInfo=null;promoCands=null;$('promo').classList.add('hidden');viewPly=null;
   game.recId=null;game.recLive=false;
   E.setInitial();
-  flipped=(players[0]==='ai'&&players[1]==='human');
+  flipped=(players[0]!=='human'&&players[1]==='human');
   schedule();
 }
 function undo(){
@@ -1076,17 +1080,17 @@ function undo(){
   // 終局直後の「待った」は、いま記録した対局を取り消す（過去の記録を開いている場合は消さない）
   if(game.recId&&game.recLive)Rec.del(game.recId);
   game.recId=null;game.recLive=false;
-  const anyHuman=players.includes('human');
+  const anyHuman=players.some(p=>p!=='ai');
   do{game.moves.pop();game.kif.pop();game.checks.pop();rebuild();}
-  while(game.moves.length&&anyHuman&&players[E.getSide()]!=='human');
+  while(game.moves.length&&anyHuman&&players[E.getSide()]==='ai');
   game.over=null;game.ver++;selected=-1;hint=null;
   schedule();
 }
 function resign(){
   if(game.over)return;
   const s=E.getSide();
-  if(players[s]!=='human'){
-    const hs=players.indexOf('human'); if(hs<0)return;
+  if(players[s]==='ai'){
+    const hs=players.findIndex(p=>p!=='ai'); if(hs<0)return;
     cancelThink(); game.over={winner:hs^1,reason:'投了'};
   }else{cancelThink();game.over={winner:s^1,reason:'投了'};}
   game.ver++;evalSchedule();render();
@@ -1221,6 +1225,7 @@ function render(){
   renderBook();
   $('btnUndo').disabled=!game.moves.length;
   $('btnAnalyze').disabled=!!game.over||players[side]==='ai';
+  $('manualNote').style.display=players.includes('manual')?'':'none';
   saveState();
 }
 /* ---------- 対局の自動保存（この端末のブラウザ内だけに保存。外部には送らない） ---------- */
@@ -1238,7 +1243,7 @@ function loadState(){
   try{
     const s=JSON.parse(localStorage.getItem(SAVE_KEY)||'null');
     if(!s||s.v!==1||!Array.isArray(s.moves))return;
-    if(Array.isArray(s.players)&&s.players.length===2&&s.players.every(p=>p==='human'||p==='ai')){
+    if(Array.isArray(s.players)&&s.players.length===2&&s.players.every(PL_OK)){
       players=s.players;$('selS').value=players[0];$('selG').value=players[1];
     }
     if(LEVELS[+s.level])$('level').value=s.level;
@@ -1299,7 +1304,8 @@ function syncRecord(){
   let r=game.recId?Rec.list.find(x=>x.id===game.recId):null;
   if(!r){
     if(game.recId)return; // 記録を削除済みの対局は作り直さない
-    const hs=players[0]==='human'&&players[1]==='ai'?0:(players[1]==='human'&&players[0]==='ai'?1:-1);
+    // 「人間」が片方だけのとき、その側を自分として記録する（相手はAIでも手入力でもよい）
+    const hs=players[0]==='human'&&players[1]!=='human'?0:(players[1]==='human'&&players[0]!=='human'?1:-1);
     r={id:Date.now().toString(36)+Math.random().toString(36).slice(2,6),t:Date.now(),moves:game.moves.slice(),
       winner:game.over.winner,reason:game.over.reason,players:players.slice(),level:+$('level').value,human:hs,ev:[],mv:[],n:0};
     game.recId=r.id;game.recLive=true;
@@ -1327,10 +1333,11 @@ function recQuick(r){
   return {n,best,bad};
 }
 const pc100=(a,b)=>b?Math.round(a/b*100)+'%':'—';
+const oppName=r=>r.players[r.human^1]==='manual'?'手入力の相手':'AI '+(LV_SHORT[r.level]||'');
 function renderRecInfo(){
   const mine=Rec.list.filter(r=>r.human>=0),w=mine.filter(r=>r.winner===r.human).length;
   $('recInfo').innerHTML=(Rec.list.length
-    ?`記録 ${Rec.list.length}局（AIとの対局 ${mine.length}局・勝率 ${pc100(w,mine.length)}）`
+    ?`記録 ${Rec.list.length}局（自分の対局 ${mine.length}局・勝率 ${pc100(w,mine.length)}）`
     :'対局が終わると自動で記録され、あとから見直しや弱点の分析ができます。')+
     (Rec.ok?'':'<br>※この環境では保存領域が使えないため、ページを閉じると記録は消えます。');
 }
@@ -1346,7 +1353,7 @@ function renderRecList(){
       const q=recQuick(r),me=r.human>=0;
       const res=me?(r.winner===r.human?'<span class="win">勝ち</span>':'<span class="lose">負け</span>'):(r.winner?'△勝ち':'▲勝ち');
       return `<tr class="clk" data-id="${r.id}"><td>${fmtDate(r.t)}</td><td>${me?(r.human?'△後手':'▲先手'):'—'}</td>`+
-        `<td>${me?'AI '+(LV_SHORT[r.level]||''):(r.players[0]==='ai'?'AI同士':'人間同士')}</td><td>${res}</td><td>${r.moves.length}</td>`+
+        `<td>${me?oppName(r):(r.players[0]==='ai'?'AI同士':'人間同士')}</td><td>${res}</td><td>${r.moves.length}</td>`+
         `<td>${me?pc100(q.best,q.n):'—'}</td><td>${me&&q.n?q.bad:'—'}</td><td><button class="xbtn" data-del="${r.id}" title="この記録を削除">✕</button></td></tr>`;
     }).join('')+'</table>';
 }
@@ -1359,7 +1366,7 @@ function buildStats(recs){
   for(const r of mine){
     const won=r.winner===r.human;if(won)st.win++;
     st.side[r.human].g++;if(won)st.side[r.human].w++;
-    const lv=LV_SHORT[r.level]||'?',L=st.level[lv]||(st.level[lv]={g:0,w:0});L.g++;if(won)L.w++;
+    const lv=oppName(r),L=st.level[lv]||(st.level[lv]={g:0,w:0});L.g++;if(won)L.w++;
     const g=agg();let fk='';
     S.setInitial();
     for(let i=0;i<r.moves.length;i++){
@@ -1385,7 +1392,7 @@ function buildStats(recs){
 }
 function renderRecStats(){
   const st=buildStats(recRange());
-  if(!st.games)return '<p class="muted">AIとの対局の記録がまだありません。人間対AIの対局が終わると、ここに分析が表示されます。</p>';
+  if(!st.games)return '<p class="muted">自分の対局の記録がまだありません。片方を「人間」、もう片方を「AI」か「相手（手入力）」にした対局が終わると、ここに分析が表示されます。</p>';
   const gw=(lab,o)=>`<tr><td>${lab}</td><td>${o.g}</td><td>${o.w}</td><td>${pc100(o.w,o.g)}</td></tr>`;
   const mvr=(lab,o)=>`<tr><td>${lab}</td><td>${o.n}</td><td>${pc100(o.best,o.n)}</td><td>${pc100(o.bad,o.n)}</td><td>${o.n?(o.loss/o.n).toFixed(1)+'%':'—'}</td></tr>`;
   const GH='<tr><th></th><th>対局</th><th>勝ち</th><th>勝率</th></tr>',MH='<tr><th></th><th>手数</th><th>最善手一致</th><th>悪手率</th><th>1手あたりの勝率損失</th></tr>';
@@ -1412,7 +1419,7 @@ function renderRecStats(){
       acc.map((v,i)=>`<circle cx="${X(i).toFixed(1)}" cy="${Y(v).toFixed(1)}" r="2.5" style="fill:var(--hint)"/>`).join('')+'</svg>';
   }
   return (tips.length?`<div class="insight">${tips.join('<br>')}</div>`:'')+
-    `<div class="rec-h">勝敗（AIとの対局 ${st.games}局）</div><table class="rt">${GH}${gw('全体',{g:st.games,w:st.win})}${gw('▲先手番',st.side[0])}${gw('△後手番',st.side[1])}`+
+    `<div class="rec-h">勝敗（自分の対局 ${st.games}局）</div><table class="rt">${GH}${gw('全体',{g:st.games,w:st.win})}${gw('▲先手番',st.side[0])}${gw('△後手番',st.side[1])}`+
     Object.entries(st.level).map(([k,o])=>gw('相手：'+k,o)).join('')+'</table>'+
     `<div class="rec-h">局面の段階別（自分の手）</div><table class="rt">${MH}${mvr('全体',st.total)}${st.phase.map((o,i)=>mvr(PH[i],o)).join('')}</table>`+
     `<div class="rec-h">動かした駒別（自分の手）</div><table class="rt">${MH}${Object.entries(st.piece).sort((a,b)=>b[1].n-a[1].n).map(([k,o])=>mvr(k,o)).join('')}</table>`+
@@ -1458,7 +1465,7 @@ function cleanRecord(x){
   const S=statEngine||(statEngine=engineFactory());
   S.setInitial();
   for(const m of x.moves){if(!Number.isInteger(m)||!S.legalMoves(true).includes(m))return null;S.make(m);}
-  const n=x.moves.length,pl=Array.isArray(x.players)&&x.players.length===2&&x.players.every(p=>p==='human'||p==='ai')?x.players.slice():['human','human'];
+  const n=x.moves.length,pl=Array.isArray(x.players)&&x.players.length===2&&x.players.every(PL_OK)?x.players.slice():['human','human'];
   const ev=[],mv=[];let cnt=0;
   for(let i=0;i<=n;i++){
     const e=Array.isArray(x.ev)?x.ev[i]:null,b=Array.isArray(x.mv)?x.mv[i]:0;
@@ -1532,7 +1539,7 @@ function renderPlayer(el,s,h,hFrom){
     if(h&&hFrom===25+t&&h.info.side===s)cls+=' hint';
     hh+=`<button class="${cls}" data-s="${s}" data-t="${t}"><div class="pc${isTop?' down':''}">${DISP[t]}</div>${n>1?`<span class="cnt">${n}</span>`:''}</button>`;
   });
-  el.innerHTML=`<div class="who">${s?'△後手':'▲先手'}<small>${players[s]==='ai'?'AI':'人間'}${turn?' ・ 手番':''}</small></div><div class="hand">${hh||'<span class="muted">持ち駒なし</span>'}</div>`;
+  el.innerHTML=`<div class="who">${s?'△後手':'▲先手'}<small>${PL_NAME[players[s]]||'人間'}${turn?' ・ 手番':''}</small></div><div class="hand">${hh||'<span class="muted">持ち駒なし</span>'}</div>`;
   el.querySelectorAll('.hpc').forEach(b=>b.onclick=()=>onHand(+b.dataset.s,+b.dataset.t));
 }
 function renderKif(){
